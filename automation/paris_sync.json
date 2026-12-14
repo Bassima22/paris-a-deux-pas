@@ -1,0 +1,195 @@
+{
+  "name": "Paris - Historical Data Synchronization",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/plaques_commemoratives/records",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "ardt=4"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "order_by",
+              "value": "index_plaque ASC"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "offset",
+                    "value": "={{ $pageCount * 100 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body.results.length < 100 }}"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -16,
+        -16
+      ],
+      "id": "48b20d39-1f91-4a1b-b366-fb0de6af0544",
+      "name": "Fetch Paris Plaques"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        112
+      ],
+      "id": "98aeb650-73ee-4db4-b8b5-0ad351112923",
+      "name": "trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const pages = $input.all();\n\nconst rawPlaques = pages.flatMap(page => page.json.results);\n\nconst plaques = [];\nlet rejected = 0;\n\nfor (const p of rawPlaques) {\n\n    const plaque = {\n        external_id: p.index_plaque,\n        title: p.titre,\n        address: p.adresse,\n        district: p.ardt,\n        latitude: p.geo_point_2d?.lat,\n        longitude: p.geo_point_2d?.lon,\n        historical_text: p.retranscription,\n        century: p.siecle,\n        period: p.periode_1,\n        category: p.objet_1\n    };\n\n    if (\n        plaque.external_id == null ||\n        !plaque.title?.trim() ||\n        !plaque.historical_text?.trim() ||\n        plaque.historical_text.trim().toLowerCase() === \"illisible\" ||\n        !Number.isFinite(plaque.latitude) ||\n        !Number.isFinite(plaque.longitude) ||\n        Math.abs(plaque.latitude) > 90 ||\n        Math.abs(plaque.longitude) > 180\n    ) {\n        rejected++;\n        continue;\n    }\n\n    plaques.push(plaque);\n}\n\nreturn [{\n    json: {\n        plaques: plaques,\n        retrieved: rawPlaques.length,\n        valid: plaques.length,\n        rejected: rejected\n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        -16
+      ],
+      "id": "fdba9798-f41e-4d46-a0ef-13012628a036",
+      "name": "Transform and Validate Plaques"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "\thttp://host.docker.internal:8000/sync/plaques",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { plaques: $json.plaques } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        432,
+        -16
+      ],
+      "id": "a6de23c2-7a04-4512-84b2-22d008ba3cf8",
+      "name": "Synchronize Databse"
+    },
+    {
+      "parameters": {
+        "jsCode": "const transformation = $('Transform and Validate Plaques').first().json;\nconst sync = $input.first().json;\n\nreturn [{\n    json: {\n        timestamp: new Date().toISOString(),\n        status: transformation.rejected + sync.rejected > 0\n            ? \"completed_with_warnings\"\n            : \"success\",\n        retrieved: transformation.retrieved,\n        inserted: sync.inserted,\n        updated: sync.updated,\n        unchanged: sync.unchanged,\n        rejected: transformation.rejected + sync.rejected\n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        -16
+      ],
+      "id": "3c4fcc6f-e96c-4237-bb88-972902b8841a",
+      "name": "Excution Port"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 3
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -240,
+        -160
+      ],
+      "id": "95a32138-658d-46f3-8467-858bf4cb77bc",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Paris Plaques",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Paris Plaques": {
+      "main": [
+        [
+          {
+            "node": "Transform and Validate Plaques",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transform and Validate Plaques": {
+      "main": [
+        [
+          {
+            "node": "Synchronize Databse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synchronize Databse": {
+      "main": [
+        [
+          {
+            "node": "Excution Port",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Paris Plaques",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "f09c38e5-05cc-4d90-95fb-be7bb2aaf51d",
+  "meta": {
+    "instanceId": "859e6a3f2554379433d917bf6260fcf88eb8e6b7642e3193a326c1f52bd3ccf3"
+  },
+  "nodeGroups": [],
+  "id": "V4NmiBnGpP4vvzKT",
+  "tags": []
+}
